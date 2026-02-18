@@ -1,0 +1,17 @@
+# Heavy output and data
+artifacts/
+data/
+*.mp4
+*.png
+*.gif
+*.zarr
+*.h5
+*.hdf5
+
+# Build and cache
+__pycache__/
+*.pyc
+*.egg-info/
+.eggs/
+dist/
+build/

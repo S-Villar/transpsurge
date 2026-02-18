@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "transpai"
+version = "0.1.0"
+description = "Minimal TRANSP run explorer and equilibrium visualizer."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "numpy",
+  "pandas",
+  "matplotlib",
+  "pyyaml",
+  "netCDF4",
+  "zarr",
+  "numcodecs",
+  "h5py",
+]
+
+[project.optional-dependencies]
+holoviews = ["holoviews", "bokeh"]
+dev = ["pytest"]
+
+[project.scripts]
+transpai = "transpai.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
