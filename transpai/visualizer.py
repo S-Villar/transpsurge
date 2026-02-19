@@ -16,6 +16,7 @@ from matplotlib import animation
 from matplotlib.colors import LogNorm
 from mpl_toolkits.axes_grid1.inset_locator import inset_axes
 from matplotlib.path import Path as MplPath
+from matplotlib import patheffects
 
 
 def extract_equilibrium_from_cdf(cdf_file: str, time_index: int = 0) -> dict[str, Any]:
@@ -1239,6 +1240,13 @@ def postprocess_equilibrium(
     xpoint_method: str = "legacy",
     lcfs_method: str = "legacy",
     include_xpoint_vertices: bool = False,
+    lcfs_patch_enabled: bool = False,
+    lcfs_patch_method: str = "parametric_spline",
+    lcfs_patch_r_in_cells: float = 2.5,
+    lcfs_patch_r_out_cells: float = 7.0,
+    lcfs_patch_blend_width_cells: float = 1.5,
+    lcfs_patch_poly_order: int = 4,
+    xpoint_display: str = "raw",
 ) -> dict[str, Any]:
     """Compute LCFS metrics, Miller parameters, dRsep, and diverted flag.
 
@@ -1336,6 +1344,8 @@ def postprocess_equilibrium(
     result["lcfs_source"] = lcfs.get("source", "stable") if lcfs["r"] is not None else None
     result["lcfs_r"] = lcfs["r"]
     result["lcfs_z"] = lcfs["z"]
+    result["lcfs_r_raw"] = lcfs["r"]
+    result["lcfs_z_raw"] = lcfs["z"]
     result["lcfs_eps"] = lcfs["eps"]
     result["separatrix_r"] = separatrix["r"]
     result["separatrix_z"] = separatrix["z"]
@@ -1480,6 +1490,12 @@ def plot_equilibrium_matplotlib(
     show_profiles: bool | None = None,
     lcfs_mode: str = "contours",
     lcfs_contours: int = 6,
+    lcfs_patch_in_zoom: bool = False,
+    lcfs_patch_show_branches: bool = False,
+    lcfs_patch_method: str = "parametric_spline",
+    lcfs_patch_r_in_cells: float = 2.5,
+    lcfs_patch_r_out_cells: float = 7.0,
+    lcfs_patch_poly_order: int = 4,
     ne_scale_factor: float = 1.0,
 ) -> plt.Figure:
     """Render equilibrium data using Matplotlib."""
@@ -1755,7 +1771,7 @@ def plot_equilibrium_matplotlib(
                 loc = zoom_locs[idx % len(zoom_locs)]
                 r0 = xpt["r"]
                 z0 = xpt["z"]
-                half_r, half_z = 0.04, 0.05
+                half_r, half_z = 0.08, 0.10
                 rmin = r0 - half_r
                 rmax = r0 + half_r
                 zmin = z0 - half_z
@@ -1787,7 +1803,7 @@ def plot_equilibrium_matplotlib(
                         linewidth=0,
                     )
                     # Series of contours spanning the entire psi field in the zoom
-                    n_contours = 30
+                    n_contours = 60
                     levels = np.linspace(vmin_local, vmax_local, n_contours)
                     if zoom_contour_spline:
                         _plot_contours_on_axes(
@@ -1813,10 +1829,142 @@ def plot_equilibrium_matplotlib(
                             linestyles=["-"],
                             alpha=0.7,
                         )
-                    # Highlight the separatrix contour at psi_x
+                    # Highlight the separatrix contour at psi_x (yellow)
                     psi_x = xpt.get("psi", psi_sep)
                     if psi_x is not None and not np.isnan(psi_x):
-                        if zoom_contour_spline:
+                        if lcfs_patch_in_zoom or lcfs_patch_show_branches:
+                            # Use contour(s) at psi_x that pass through THIS X-point.
+                            # In multi-X-point, 2 contours may cross at this X → ingest both,
+                            # remove core points → 4 segments.
+                            lcfs_r, lcfs_z = None, None
+                            contours_at_psi = _contour_path_at_level(
+                                rgrid, zgrid, psirz, float(psi_x),
+                                upsample_factor=_CONTOUR_UPSAMPLE_FACTOR,
+                            )
+                            if contours_at_psi:
+                                dr = float(np.median(np.diff(rgrid)))
+                                dz = float(np.median(np.diff(zgrid)))
+                                tol = 2.0 * max(abs(dr), abs(dz))
+                                matches = [
+                                    c for c in contours_at_psi
+                                    if c.shape[0] > 10
+                                    and float(np.min(np.hypot(c[:, 0] - xpt["r"], c[:, 1] - xpt["z"]))) <= tol
+                                ]
+                                if not matches:
+                                    matches = [_closest_path_to_points(contours_at_psi, [(float(xpt["r"]), float(xpt["z"]))])]
+                                    matches = [m for m in matches if m is not None and m.shape[0] > 10]
+                                if matches:
+                                    if len(matches) >= 2:
+                                        lcfs_r = np.concatenate([m[:, 0] for m in matches])
+                                        lcfs_z = np.concatenate([m[:, 1] for m in matches])
+                                    else:
+                                        lcfs_r, lcfs_z = matches[0][:, 0], matches[0][:, 1]
+                            if lcfs_r is None or lcfs_z is None:
+                                lcfs_r = postprocess.get("lcfs_r")
+                                lcfs_z = postprocess.get("lcfs_z")
+                            if lcfs_r is not None and lcfs_z is not None and lcfs_r.size > 10:
+                                from transpai.lcfs_xpoint_patcher import patch_lcfs_near_xpoint
+                                dr = float(np.median(np.diff(rgrid)))
+                                dz = float(np.median(np.diff(zgrid)))
+                                patched = patch_lcfs_near_xpoint(
+                                    np.asarray(lcfs_r), np.asarray(lcfs_z),
+                                    float(xpt["r"]), float(xpt["z"]),
+                                    r_in_cells=lcfs_patch_r_in_cells,
+                                    r_out_cells=lcfs_patch_r_out_cells,
+                                    core_exclude_cells=1.0,
+                                    blend_width_cells=1.5,
+                                    method=lcfs_patch_method,
+                                    poly_order=lcfs_patch_poly_order,
+                                    grid_dR=dr,
+                                    grid_dZ=dz,
+                                )
+                                branches = patched.get("branches_phys")
+                                label_points = patched.get("label_points")
+                                if lcfs_patch_show_branches and branches is not None:
+                                    ax_zoom.contour(rr_local, zz_local, psirz_local, levels=[psi_x], colors=["yellow"], linewidths=[0.6], linestyles=["-"], alpha=0.5, zorder=7)
+                                    for i, (br, color) in enumerate(zip(branches, ["cyan", "lime", "orange", "magenta"])):
+                                        if br.shape[0] > 0:
+                                            ax_zoom.scatter(br[:, 0], br[:, 1], c=color, s=12, zorder=9, label=["N", "S", "E", "W"][i], edgecolors="white", linewidths=0.3)
+                                    if label_points is not None:
+                                        for lbl, (r_pt, z_pt) in label_points.items():
+                                            if rmin <= r_pt <= rmax and zmin <= z_pt <= zmax:
+                                                ax_zoom.text(r_pt, z_pt, lbl, fontsize=9, fontweight="bold", ha="center", va="center", color="white", zorder=11, path_effects=[patheffects.withStroke(linewidth=2, foreground="black")])
+                                    if patched.get("success"):
+                                        connector_pts = patched.get("connector_points_phys")
+                                        if connector_pts is not None:
+                                            # Plot N-S and E-W connectors separately (not full patched polyline)
+                                            for key, pts in connector_pts.items():
+                                                if key == "intersection":
+                                                    continue
+                                                if pts.shape[0] > 1:
+                                                    in_z = (pts[:, 0] >= rmin) & (pts[:, 0] <= rmax) & (pts[:, 1] >= zmin) & (pts[:, 1] <= zmax)
+                                                    if np.any(in_z):
+                                                        color = "blue" if key == "ns" else "orange"
+                                                        ax_zoom.plot(pts[:, 0], pts[:, 1], color=color, linewidth=1.4, linestyle="-", zorder=8, label=f"{key.upper()} connector")
+                                        else:
+                                            Rp, Zp = patched["R_patched"], patched["Z_patched"]
+                                            in_zoom = (Rp >= rmin) & (Rp <= rmax) & (Zp >= zmin) & (Zp <= zmax)
+                                            if np.any(in_zoom):
+                                                ax_zoom.plot(Rp, Zp, color="orange", linewidth=1.4, linestyle="-", zorder=8, label="N-S, E-W connectors")
+                                    # Plot connectors when success=False but we have them (e.g. overflow produced NaN)
+                                    connector_pts = patched.get("connector_points_phys")
+                                    if connector_pts is not None and not patched.get("success"):
+                                        for key, pts in connector_pts.items():
+                                            if key == "intersection":
+                                                continue
+                                            if pts.shape[0] > 1:
+                                                in_z = (pts[:, 0] >= rmin) & (pts[:, 0] <= rmax) & (pts[:, 1] >= zmin) & (pts[:, 1] <= zmax)
+                                                if np.any(in_z):
+                                                    color = "blue" if key == "ns" else "orange"
+                                                    ax_zoom.plot(pts[:, 0], pts[:, 1], color=color, linewidth=1.4, linestyle="-", zorder=8, label=f"{key.upper()} connector")
+                                    # Polynomial intersection (always when we have branches)
+                                    r_int = patched.get("Rx_refined")
+                                    z_int = patched.get("Zx_refined")
+                                    if r_int is None or z_int is None or not (np.isfinite(r_int) and np.isfinite(z_int)):
+                                        # Fallback: compute from connector curves when fit produced NaN (overflow)
+                                        if connector_pts is not None:
+                                            ns_pts = connector_pts.get("ns")
+                                            ew_pts = connector_pts.get("ew")
+                                            if ns_pts is not None and ew_pts is not None and ns_pts.shape[0] >= 2 and ew_pts.shape[0] >= 2:
+                                                if np.all(np.isfinite(ns_pts)) and np.all(np.isfinite(ew_pts)):
+                                                    hits = _curve_intersections(
+                                                        ns_pts[:, 0], ns_pts[:, 1],
+                                                        ew_pts[:, 0], ew_pts[:, 1],
+                                                    )
+                                                    if hits:
+                                                        rx0, zx0 = float(xpt["r"]), float(xpt["z"])
+                                                        best = min(hits, key=lambda h: (h[0] - rx0) ** 2 + (h[1] - zx0) ** 2)
+                                                        r_int, z_int = best[0], best[1]
+                                        if r_int is None or z_int is None or not (np.isfinite(r_int) and np.isfinite(z_int)):
+                                            # Last resort: use X-point location
+                                            r_int, z_int = float(xpt["r"]), float(xpt["z"])
+                                    if r_int is not None and z_int is not None and np.isfinite(r_int) and np.isfinite(z_int):
+                                        margin = 0.02
+                                        if (rmin - margin <= r_int <= rmax + margin and
+                                                zmin - margin <= z_int <= zmax + margin):
+                                            ax_zoom.plot(r_int, z_int, marker="x", color="black", markersize=5, markeredgewidth=1.2, zorder=12, label="polynomial intersection")
+                                    connector_pts = patched.get("connector_points_phys")
+                                    if connector_pts is not None:
+                                        colors = {"ns": "blue", "ew": "orange"}
+                                        for key, pts in connector_pts.items():
+                                            if key == "intersection":
+                                                continue  # Already plotted from Rx_refined above
+                                            if pts.shape[0] > 0:
+                                                in_z = (pts[:, 0] >= rmin) & (pts[:, 0] <= rmax) & (pts[:, 1] >= zmin) & (pts[:, 1] <= zmax)
+                                                if np.any(in_z):
+                                                    ax_zoom.scatter(pts[:, 0], pts[:, 1], c=colors.get(key, "gray"), s=6, zorder=9, alpha=0.8, label=f"{key.upper()} connector")
+                                elif patched.get("success") and not lcfs_patch_show_branches:
+                                    Rp, Zp = patched["R_patched"], patched["Z_patched"]
+                                    in_zoom = (Rp >= rmin) & (Rp <= rmax) & (Zp >= zmin) & (Zp <= zmax)
+                                    if np.any(in_zoom):
+                                        ax_zoom.plot(Rp, Zp, color="yellow", linewidth=1.2, linestyle="-", zorder=8)
+                                    else:
+                                        ax_zoom.contour(rr_local, zz_local, psirz_local, levels=[psi_x], colors=["yellow"], linewidths=[1.2], linestyles=["-"])
+                                else:
+                                    ax_zoom.contour(rr_local, zz_local, psirz_local, levels=[psi_x], colors=["yellow"], linewidths=[1.2], linestyles=["-"])
+                            else:
+                                ax_zoom.contour(rr_local, zz_local, psirz_local, levels=[psi_x], colors=["yellow"], linewidths=[1.2], linestyles=["-"])
+                        elif zoom_contour_spline:
                             _plot_contours_on_axes(
                                 ax_zoom,
                                 rr_local,
