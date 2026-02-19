@@ -3,3 +3,7 @@ run_id: H56
 base_path: /p/transparch/result/NSTX
 time_index: 0
 verbosity: 1
+# X-point detection: legacy | subgrid_quadratic (default: legacy)
+# xpoint_method: legacy
+# LCFS extraction: legacy | levelset_projected (default: legacy)
+# lcfs_method: legacy

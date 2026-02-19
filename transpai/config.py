@@ -19,6 +19,9 @@ class Config:
     base_path: str = "/p/transparch/result/NSTX"
     time_index: int = 0
     verbosity: int = 1
+    xpoint_method: str = "legacy"
+    lcfs_method: str = "legacy"
+    include_xpoint_vertices: bool = False
 
     @classmethod
     def from_file(cls, path: str | Path) -> "Config":
@@ -48,6 +51,9 @@ class Config:
             base_path=data.get("base_path", "/p/transparch/result/NSTX"),
             time_index=int(data.get("time_index", 0)),
             verbosity=int(data.get("verbosity", 1)),
+            xpoint_method=str(data.get("xpoint_method", "legacy")),
+            lcfs_method=str(data.get("lcfs_method", "legacy")),
+            include_xpoint_vertices=bool(data.get("include_xpoint_vertices", False)),
         )
         config.validate()
         return config
@@ -59,6 +65,9 @@ class Config:
         run_id: str | None = None,
         time_index: int | None = None,
         verbosity: int | None = None,
+        xpoint_method: str | None = None,
+        lcfs_method: str | None = None,
+        include_xpoint_vertices: bool | None = None,
     ) -> "Config":
         """Return a new Config with overridden fields."""
         updated = Config(
@@ -67,6 +76,9 @@ class Config:
             base_path=self.base_path,
             time_index=time_index if time_index is not None else self.time_index,
             verbosity=verbosity if verbosity is not None else self.verbosity,
+            xpoint_method=xpoint_method if xpoint_method is not None else self.xpoint_method,
+            lcfs_method=lcfs_method if lcfs_method is not None else self.lcfs_method,
+            include_xpoint_vertices=include_xpoint_vertices if include_xpoint_vertices is not None else self.include_xpoint_vertices,
         )
         updated.validate()
         return updated
@@ -79,3 +91,7 @@ class Config:
             raise ValueError("time_index must be >= 0")
         if self.verbosity not in (0, 1, 2):
             raise ValueError("verbosity must be 0, 1, or 2")
+        if self.xpoint_method not in ("legacy", "subgrid_quadratic"):
+            raise ValueError("xpoint_method must be 'legacy' or 'subgrid_quadratic'")
+        if self.lcfs_method not in ("legacy", "levelset_projected", "trace_from_xpoint"):
+            raise ValueError("lcfs_method must be 'legacy', 'levelset_projected', or 'trace_from_xpoint'")

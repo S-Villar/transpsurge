@@ -38,9 +38,20 @@ def _profile_value_at(profiles: dict[str, Any], key: str, x0: float) -> float | 
     return None
 
 
-def compute_equilibrium_metrics(eq_data: dict[str, Any]) -> dict[str, Any]:
+def compute_equilibrium_metrics(
+    eq_data: dict[str, Any],
+    *,
+    xpoint_method: str = "legacy",
+    lcfs_method: str = "legacy",
+    include_xpoint_vertices: bool = False,
+) -> dict[str, Any]:
     """Compute derived scalars, profiles, and geometry outputs for a run."""
-    post = eq_data.get("postprocess") or postprocess_equilibrium(eq_data)
+    post = eq_data.get("postprocess") or postprocess_equilibrium(
+        eq_data,
+        xpoint_method=xpoint_method,
+        lcfs_method=lcfs_method,
+        include_xpoint_vertices=include_xpoint_vertices,
+    )
     profiles = eq_data.get("profiles", {})
 
     q0_val = eq_data.get("q0")

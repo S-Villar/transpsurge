@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .config import Config
 from .interpreter import TranspInterpreter
-from .visualizer import show_visualization
+from .visualizer import postprocess_equilibrium, print_xpoint_lcfs_diagnostic, show_visualization
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -81,6 +81,23 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Save a profile-only MP4 animation.",
     )
+    parser.add_argument(
+        "--xpoint-method",
+        choices=["legacy", "subgrid_quadratic"],
+        default="legacy",
+        help="X-point detection method (default: legacy).",
+    )
+    parser.add_argument(
+        "--lcfs-method",
+        choices=["legacy", "levelset_projected", "trace_from_xpoint"],
+        default="legacy",
+        help="LCFS extraction: legacy | levelset_projected | trace_from_xpoint (X-point-anchored tracing)",
+    )
+    parser.add_argument(
+        "--diagnostic",
+        action="store_true",
+        help="Run both legacy and subgrid methods, print X-point/LCFS difference metrics.",
+    )
     return parser
 
 
@@ -95,6 +112,8 @@ def main() -> None:
         run_id=args.run_id,
         time_index=args.time_index,
         verbosity=args.verbosity,
+        xpoint_method=args.xpoint_method,
+        lcfs_method=args.lcfs_method,
     )
 
     interpreter = TranspInterpreter(config)
@@ -138,6 +157,15 @@ def main() -> None:
         return
 
     results = interpreter.run(backend=args.backend)
+    eq_data = results.get("eq_data", {})
+    if args.diagnostic and eq_data.get("psirz") is not None:
+        post_legacy = postprocess_equilibrium(eq_data, xpoint_method="legacy", lcfs_method="legacy")
+        post_new = postprocess_equilibrium(
+            eq_data,
+            xpoint_method="subgrid_quadratic",
+            lcfs_method="levelset_projected",
+        )
+        print_xpoint_lcfs_diagnostic(eq_data, post_legacy, post_new)
     show_visualization(results["visualization"])
 
 

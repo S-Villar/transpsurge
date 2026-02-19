@@ -17,6 +17,7 @@ dependencies = [
   "zarr",
   "numcodecs",
   "h5py",
+  "scipy",
 ]
 
 [project.optional-dependencies]

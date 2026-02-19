@@ -53,7 +53,11 @@ class TranspInterpreter:
             self._log(2, f"EFIT summary: {efit_info}")
 
         eq_data = extract_equilibrium_from_cdf(cdf_file, self.config.time_index)
-        metrics = compute_equilibrium_metrics(eq_data)
+        metrics = compute_equilibrium_metrics(
+            eq_data,
+            xpoint_method=self.config.xpoint_method,
+            lcfs_method=self.config.lcfs_method,
+        )
         postprocess = metrics["postprocess"]
         eq_data["metrics"] = metrics
         eq_data["postprocess"] = postprocess
@@ -124,7 +128,12 @@ class TranspInterpreter:
                 if filter_gserror and eq_data.get("gserror") == -1.0:
                     skipped.append(f"{shot}{run_id}: GSERROR -1")
                     continue
-                metrics = compute_equilibrium_metrics(eq_data)
+                metrics = compute_equilibrium_metrics(
+                    eq_data,
+                    xpoint_method=self.config.xpoint_method,
+                    lcfs_method=self.config.lcfs_method,
+                    include_xpoint_vertices=self.config.include_xpoint_vertices,
+                )
                 eq_data["metrics"] = metrics
                 eq_data["postprocess"] = metrics["postprocess"]
                 eq_data["q0"] = metrics["scalars"].get("q0")
@@ -252,7 +261,11 @@ class TranspInterpreter:
         artifacts_path.mkdir(parents=True, exist_ok=True)
         rows = []
         for eq in eq_data_list:
-            metrics = eq.get("metrics") or compute_equilibrium_metrics(eq)
+            metrics = eq.get("metrics") or compute_equilibrium_metrics(
+                eq,
+                xpoint_method=self.config.xpoint_method,
+                lcfs_method=self.config.lcfs_method,
+            )
             post = metrics["postprocess"]
             scalars = metrics["scalars"]
 
@@ -398,7 +411,11 @@ class TranspInterpreter:
                 del root[key]
             grp = root.create_group(key)
 
-            metrics = eq.get("metrics") or compute_equilibrium_metrics(eq)
+            metrics = eq.get("metrics") or compute_equilibrium_metrics(
+                eq,
+                xpoint_method=self.config.xpoint_method,
+                lcfs_method=self.config.lcfs_method,
+            )
             post = metrics["postprocess"]
             scalars = metrics["scalars"]
             profiles = eq.get("profiles", {})
@@ -532,7 +549,11 @@ class TranspInterpreter:
             runs_group = handle.create_group("runs")
 
             for idx, eq in enumerate(eq_data_list):
-                metrics = eq.get("metrics") or compute_equilibrium_metrics(eq)
+                metrics = eq.get("metrics") or compute_equilibrium_metrics(
+                eq,
+                xpoint_method=self.config.xpoint_method,
+                lcfs_method=self.config.lcfs_method,
+            )
                 post = metrics["postprocess"]
                 scalars = metrics["scalars"]
                 profiles = metrics["profiles"]

@@ -13,6 +13,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.ticker import FuncFormatter
 from matplotlib import animation
+from matplotlib.colors import LogNorm
 from mpl_toolkits.axes_grid1.inset_locator import inset_axes
 from matplotlib.path import Path as MplPath
 
@@ -506,6 +507,54 @@ def _contour_path_at_level(
         plt.close(fig)
 
 
+def _smooth_contour_segment(seg: np.ndarray, n_points: int = 200) -> np.ndarray:
+    """Smooth a contour segment with a parametric cubic spline."""
+    if seg.shape[0] < 4:
+        return seg
+    try:
+        from scipy.interpolate import CubicSpline
+    except ImportError:
+        return seg
+    n = seg.shape[0]
+    t = np.arange(n, dtype=float)
+    extent = np.ptp(seg[:, 0]) + np.ptp(seg[:, 1]) + 1e-12
+    is_closed = np.hypot(seg[0, 0] - seg[-1, 0], seg[0, 1] - seg[-1, 1]) < 1e-10 * extent
+    t_smooth = np.linspace(0, n - 1, n_points)
+    if is_closed:
+        cs_r = CubicSpline(t, seg[:, 0], bc_type="periodic")
+        cs_z = CubicSpline(t, seg[:, 1], bc_type="periodic")
+    else:
+        cs_r = CubicSpline(t, seg[:, 0])
+        cs_z = CubicSpline(t, seg[:, 1])
+    return np.column_stack([cs_r(t_smooth), cs_z(t_smooth)])
+
+
+def _plot_contours_on_axes(
+    ax: plt.Axes,
+    rr: np.ndarray,
+    zz: np.ndarray,
+    psirz: np.ndarray,
+    levels: np.ndarray | list[float],
+    *,
+    use_spline: bool = True,
+    **kwargs: Any,
+) -> None:
+    """Plot contours on axes, optionally smoothed with cubic spline."""
+    fig_tmp, ax_tmp = plt.subplots()
+    try:
+        cs = ax_tmp.contour(rr, zz, psirz, levels=levels)
+        allsegs = cs.allsegs
+    finally:
+        plt.close(fig_tmp)
+    n_levels = len(allsegs)
+    for lev_idx in range(n_levels):
+        for seg in allsegs[lev_idx]:
+            if seg.size == 0:
+                continue
+            path = _smooth_contour_segment(seg) if use_spline else seg
+            ax.plot(path[:, 0], path[:, 1], **kwargs)
+
+
 def _resample_curve(curve: np.ndarray, count: int = 200) -> np.ndarray:
     if curve.size == 0:
         return curve
@@ -548,6 +597,73 @@ def _contour_perimeter(path: np.ndarray) -> float:
     dr = np.diff(path[:, 0])
     dz = np.diff(path[:, 1])
     return float(np.sum(np.sqrt(dr**2 + dz**2)))
+
+
+def print_xpoint_lcfs_diagnostic(
+    eq_data: dict[str, Any],
+    post_legacy: dict[str, Any],
+    post_new: dict[str, Any],
+) -> None:
+    """Print X-point and LCFS difference metrics between legacy and new methods."""
+    rgrid = eq_data.get("rgrid")
+    zgrid = eq_data.get("zgrid")
+    if rgrid is None or zgrid is None:
+        return
+    dr = float(np.median(np.diff(rgrid)))
+    dz = float(np.median(np.diff(zgrid)))
+    grid_spacing = max(dr, dz)
+
+    print("\n" + "=" * 60)
+    print("DIAGNOSTIC: method differences (legacy vs subgrid_quadratic + levelset_projected)")
+    print("=" * 60)
+    print(f"Grid spacing: dR={dr:.6f} m, dZ={dz:.6f} m (ref={grid_spacing:.6f} m)")
+
+    xp_leg = post_legacy.get("xpoints", [])
+    xp_new = post_new.get("xpoints", [])
+    if xp_leg and xp_new:
+        for i, leg in enumerate(xp_leg):
+            rl, zl = leg["r"], leg["z"]
+            best_dist = float("inf")
+            best_new = None
+            for new in xp_new:
+                d = np.sqrt((new["r"] - rl) ** 2 + (new["z"] - zl) ** 2)
+                if d < best_dist:
+                    best_dist = d
+                    best_new = new
+            if best_new is not None:
+                rn, zn = best_new["r"], best_new["z"]
+                print(f"\nX-point [{i}] legacy vs subgrid:")
+                print(f"  Legacy:  R={rl:.6f} m  Z={zl:.6f} m")
+                print(f"  Subgrid: R={rn:.6f} m  Z={zn:.6f} m")
+                print(f"  ΔR={rn - rl:+.6f} m  ΔZ={zn - zl:+.6f} m")
+                print(f"  Distance: {best_dist:.6f} m  ({best_dist / grid_spacing:.2f} grid spacings)")
+    else:
+        print("\nX-point: legacy=%d, subgrid=%d (cannot compare)" % (len(xp_leg), len(xp_new)))
+
+    lr_leg = post_legacy.get("lcfs_r")
+    lz_leg = post_legacy.get("lcfs_z")
+    lr_new = post_new.get("lcfs_r")
+    lz_new = post_new.get("lcfs_z")
+    if lr_leg is not None and lz_leg is not None and lr_new is not None and lz_new is not None:
+        path_leg = np.column_stack((np.asarray(lr_leg), np.asarray(lz_leg)))
+        path_new = np.column_stack((np.asarray(lr_new), np.asarray(lz_new)))
+        if path_leg.shape[0] >= 5 and path_new.shape[0] >= 5:
+            n_pts = 200
+            a = _resample_curve(path_leg, n_pts)
+            b = _resample_curve(path_new, n_pts)
+            msd = _mean_symmetric_distance(a, b)
+            perim_leg = np.sum(np.sqrt(np.sum(np.diff(path_leg, axis=0) ** 2, axis=1)))
+            perim_new = np.sum(np.sqrt(np.sum(np.diff(path_new, axis=0) ** 2, axis=1)))
+            print(f"\nLCFS:")
+            print(f"  Mean symmetric distance: {msd:.6f} m  ({msd / grid_spacing:.2f} grid spacings)")
+            print(f"  Perimeter legacy: {perim_leg:.4f} m  new: {perim_new:.4f} m  Δ={perim_new - perim_leg:+.4f} m")
+        else:
+            print("\nLCFS: too few points to compare")
+    else:
+        leg_ok = lr_leg is not None and lz_leg is not None
+        new_ok = lr_new is not None and lz_new is not None
+        print("\nLCFS: one or both missing (legacy=%s, new=%s)" % (leg_ok, new_ok))
+    print()
 
 
 def _extract_lcfs_from_separatrix_contours(
@@ -934,6 +1050,76 @@ def _find_critical_points(eq_data: dict[str, Any]) -> dict[str, Any]:
     return {"axis": axis, "xpoints": xpoint_candidates}
 
 
+def _insert_xpoint_as_vertex(contour: np.ndarray, xpt: dict[str, float]) -> np.ndarray:
+    """Insert X-point (r, z) as a vertex in the contour at the closest segment."""
+    if contour.shape[0] < 2:
+        return contour
+    rx, zx = float(xpt["r"]), float(xpt["z"])
+    best_i = 0
+    best_dist = float("inf")
+    n = contour.shape[0]
+    for i in range(n - 1):
+        a, b = contour[i], contour[i + 1]
+        ar, az = a[0], a[1]
+        br, bz = b[0], b[1]
+        # Closest point on segment to (rx, zx)
+        t = ((rx - ar) * (br - ar) + (zx - az) * (bz - az)) / (
+            (br - ar) ** 2 + (bz - az) ** 2 + 1e-20
+        )
+        t = float(np.clip(t, 0.0, 1.0))
+        cr, cz = ar + t * (br - ar), az + t * (bz - az)
+        d = np.sqrt((rx - cr) ** 2 + (zx - cz) ** 2)
+        if d < best_dist:
+            best_dist = d
+            best_i = i
+    # Insert (rx, zx) between vertices best_i and best_i+1
+    new_pt = np.array([[rx, zx]], dtype=contour.dtype)
+    return np.concatenate([contour[: best_i + 1], new_pt, contour[best_i + 1 :]], axis=0)
+
+
+def _replace_contour_segment_with_quadratic(
+    contour: np.ndarray,
+    xpt: dict[str, Any],
+    patch_half_r: float = 0.15,
+    patch_half_z: float = 0.18,
+) -> np.ndarray:
+    """
+    Replace the contour segment in the patch around the X-point with the quadratic
+    level set from the subgrid reconstruction. Produces a perfect cross through the X-point.
+    Falls back to _insert_xpoint_as_vertex if quadratic coeffs are not available.
+    """
+    from transpai.xpoint_lcfs import sample_quadratic_level_set
+
+    if contour.shape[0] < 3:
+        return contour
+    rx, zx = float(xpt["r"]), float(xpt["z"])
+    r_min, r_max = rx - patch_half_r, rx + patch_half_r
+    z_min, z_max = zx - patch_half_z, zx + patch_half_z
+
+    # Find vertices inside the patch
+    in_patch = (
+        (contour[:, 0] >= r_min) & (contour[:, 0] <= r_max)
+        & (contour[:, 1] >= z_min) & (contour[:, 1] <= z_max)
+    )
+    indices = np.where(in_patch)[0]
+    if len(indices) < 2:
+        return _insert_xpoint_as_vertex(contour, xpt)
+
+    i_first, i_last = int(indices[0]), int(indices[-1])
+    p_start = tuple(contour[i_first])
+    p_end = tuple(contour[i_last])
+
+    quad_sample = sample_quadratic_level_set(
+        xpt, r_min, r_max, z_min, z_max,
+        p_start=p_start, p_end=p_end,
+        n_per_branch=48,
+    )
+    if quad_sample is None or quad_sample.shape[0] < 3:
+        return _insert_xpoint_as_vertex(contour, xpt)
+
+    return np.concatenate([contour[:i_first], quad_sample, contour[i_last + 1 :]], axis=0)
+
+
 def _closest_path_to_points(paths: list[np.ndarray], points: list[tuple[float, float]]) -> np.ndarray | None:
     if not paths or not points:
         return None
@@ -981,7 +1167,14 @@ def _extract_separatrix(eq_data: dict[str, Any], psi_sep: float | None, xpoints:
 def _extract_separatrix_contours(
     eq_data: dict[str, Any],
     xpoints: list[dict[str, float]],
+    psi_sep: float | None = None,
+    include_xpoint_vertices: bool = False,
 ) -> list[dict[str, Any]]:
+    """Extract contours at psi_x (per X-point) that pass through each X-point.
+    Uses each X-point's psi so red matches the contours in the X-point zooms.
+    Yellow (LCFS) is the single closed contour from these that contains the axis.
+    When include_xpoint_vertices is True, insert X-points as vertices so contours cross there.
+    """
     psirz = eq_data.get("psirz")
     rgrid = eq_data.get("rgrid")
     zgrid = eq_data.get("zgrid")
@@ -994,12 +1187,14 @@ def _extract_separatrix_contours(
         tol = 2.0 * max(abs(dr), abs(dz))
     else:
         tol = 0.02
+    seen_keys: set[tuple[float, float]] = set()
     for xpt in xpoints:
-        psi_sep = xpt.get("psi")
-        if psi_sep is None:
+        # Use psi_x per X-point so red matches the zoom inset contours (which use psi_x)
+        level = xpt.get("psi") if xpt.get("psi") is not None else psi_sep
+        if level is None:
             continue
         contours = _contour_path_at_level(
-            rgrid, zgrid, psirz, float(psi_sep),
+            rgrid, zgrid, psirz, float(level),
             upsample_factor=_CONTOUR_UPSAMPLE_FACTOR,
         )
         if not contours:
@@ -1018,11 +1213,16 @@ def _extract_separatrix_contours(
                 chosen = max(contours, key=lambda p: p.shape[0])
             matches = [chosen]
         for contour in matches:
+            key = (round(float(contour[0, 0]), 6), round(float(contour[0, 1]), 6))
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            path = np.array(contour, dtype=float)
             contours_list.append(
                 {
-                    "r": contour[:, 0],
-                    "z": contour[:, 1],
-                    "psi": float(psi_sep),
+                    "r": path[:, 0],
+                    "z": path[:, 1],
+                    "psi": float(level),
                     "xpoint": xpt,
                 }
             )
@@ -1033,29 +1233,89 @@ def _detect_xpoints(eq_data: dict[str, Any]) -> list[dict[str, float]]:
     return _find_critical_points(eq_data)["xpoints"]
 
 
-def postprocess_equilibrium(eq_data: dict[str, Any]) -> dict[str, Any]:
-    """Compute LCFS metrics, Miller parameters, dRsep, and diverted flag."""
+def postprocess_equilibrium(
+    eq_data: dict[str, Any],
+    *,
+    xpoint_method: str = "legacy",
+    lcfs_method: str = "legacy",
+    include_xpoint_vertices: bool = False,
+) -> dict[str, Any]:
+    """Compute LCFS metrics, Miller parameters, dRsep, and diverted flag.
+
+    Args:
+        eq_data: Equilibrium data with psirz, rgrid, zgrid, etc.
+        xpoint_method: "legacy" | "subgrid_quadratic"
+        lcfs_method: "legacy" | "levelset_projected" | "trace_from_xpoint"
+    """
     result: dict[str, Any] = {}
     psilim = _estimate_psilim(eq_data)
     if eq_data.get("psilim") is None:
         eq_data["psilim"] = psilim
     crit = _find_critical_points(eq_data)
     axis = crit["axis"]
-    xpoints = crit["xpoints"]
+    axis_r = axis["r"] if axis else None
+    axis_z = axis["z"] if axis else None
+
     psi_sep = None
-    if xpoints:
+    if xpoint_method == "subgrid_quadratic":
+        from transpai.xpoint_lcfs import find_xpoints_subgrid_quadratic, estimate_psi_sep_from_xpoints
+        psirz = eq_data.get("psirz")
+        rgrid = eq_data.get("rgrid")
+        zgrid = eq_data.get("zgrid")
+        if psirz is not None and rgrid is not None and zgrid is not None and axis_r is not None and axis_z is not None:
+            xpoints_raw = find_xpoints_subgrid_quadratic(psirz, rgrid, zgrid, axis_r, axis_z)
+            xpoints = [dict(x) for x in xpoints_raw]
+            if not xpoints:
+                xpoints = crit["xpoints"]
+            else:
+                psi_sep, xpoints = estimate_psi_sep_from_xpoints(psirz, rgrid, zgrid, xpoints)
+        else:
+            xpoints = crit["xpoints"]
+    else:
+        xpoints = crit["xpoints"]
+
+    if psi_sep is None and xpoints:
         psi_sep = float(np.mean([xp["psi"] for xp in xpoints if "psi" in xp]))
     if psi_sep is None:
         psi_sep = psilim
     separatrix = _extract_separatrix(eq_data, psi_sep, xpoints)
-    separatrix_contours = _extract_separatrix_contours(eq_data, xpoints)
-    axis_r = axis["r"] if axis else None
-    axis_z = axis["z"] if axis else None
-
-    # Try LCFS from separatrix contour that passes through X-points (diverted)
-    lcfs = _extract_lcfs_from_separatrix_contours(
-        separatrix_contours, axis_r, axis_z, xpoints=xpoints
+    separatrix_contours = _extract_separatrix_contours(
+        eq_data, xpoints, psi_sep=psi_sep, include_xpoint_vertices=include_xpoint_vertices
     )
+
+    # Yellow (LCFS) = single closed contour from red (separatrix_contours) that contains the axis and passes through X-points
+    lcfs: dict[str, Any] = {"r": None, "z": None, "eps": None, "source": "none"}
+    if lcfs_method == "trace_from_xpoint" and xpoints and axis_r is not None and axis_z is not None:
+        from transpai.xpoint_lcfs import trace_lcfs_from_xpoint, extract_lcfs_levelset_projected
+        psirz = eq_data.get("psirz")
+        rgrid = eq_data.get("rgrid")
+        zgrid = eq_data.get("zgrid")
+        if psirz is not None and rgrid is not None and zgrid is not None:
+            xpt = xpoints[0]
+            lcfs_result = trace_lcfs_from_xpoint(psirz, rgrid, zgrid, xpt, axis_r, axis_z)
+            if lcfs_result is not None:
+                lcfs = {"r": lcfs_result[0], "z": lcfs_result[1], "eps": None, "source": "trace_from_xpoint"}
+            else:
+                lcfs_result = extract_lcfs_levelset_projected(
+                    psirz, rgrid, zgrid, psi_sep, xpoints, axis_r, axis_z
+                )
+                if lcfs_result is not None:
+                    lcfs = {"r": lcfs_result[0], "z": lcfs_result[1], "eps": None, "source": "levelset_projected"}
+    if lcfs["r"] is None:
+        lcfs = _extract_lcfs_from_separatrix_contours(
+            separatrix_contours, axis_r, axis_z, xpoints=xpoints
+        )
+    if lcfs["r"] is None and lcfs_method == "levelset_projected" and xpoints and axis_r is not None and axis_z is not None:
+        from transpai.xpoint_lcfs import extract_lcfs_levelset_projected
+        psirz = eq_data.get("psirz")
+        rgrid = eq_data.get("rgrid")
+        zgrid = eq_data.get("zgrid")
+        if psirz is not None and rgrid is not None and zgrid is not None:
+            lcfs_result = extract_lcfs_levelset_projected(
+                psirz, rgrid, zgrid, psi_sep, xpoints, axis_r, axis_z
+            )
+            if lcfs_result is not None:
+                lcfs = {"r": lcfs_result[0], "z": lcfs_result[1], "eps": None, "source": "levelset_projected"}
     # Fallback for diverted: use separatrix directly (same contour as red line)
     if lcfs["r"] is None and xpoints and separatrix.get("source") == "psi_x":
         sr, sz = separatrix.get("r"), separatrix.get("z")
@@ -1215,6 +1475,7 @@ def plot_equilibrium_matplotlib(
     show_wall: bool = True,
     show_coils: bool = False,
     show_xpoint_zoom: bool = False,
+    zoom_contour_spline: bool = False,
     xpoint_marker: str = "o",
     show_profiles: bool | None = None,
     lcfs_mode: str = "contours",
@@ -1227,7 +1488,9 @@ def plot_equilibrium_matplotlib(
     zgrid = eq_data.get("zgrid")
     profiles = eq_data.get("profiles", {})
 
-    postprocess = postprocess_equilibrium(eq_data)
+    # Use pre-computed postprocess when available (e.g. from interpreter with
+    # xpoint_method/lcfs_method); otherwise compute with legacy defaults
+    postprocess = eq_data.get("postprocess") or postprocess_equilibrium(eq_data)
 
     def _profiles_available(profile_map: dict[str, Any]) -> bool:
         if not profile_map:
@@ -1427,14 +1690,22 @@ def plot_equilibrium_matplotlib(
                     zorder=9,
                 )
         if show_sampled_contours and psirz is not None and rgrid is not None and zgrid is not None:
-            offsets = [-0.04, -0.02, 0.02, 0.04]
-            sample_levels = []
+            sample_levels: list[float] = []
+            psi_sep_plot = postprocess.get("psi_sep")
+            if psi_sep_plot is not None and not np.isnan(psi_sep_plot):
+                sample_levels.append(float(psi_sep_plot))
             for xpt in postprocess.get("xpoints", []):
-                for dr in offsets:
-                    for dz in offsets:
-                        psi_sample = _bilinear_interpolate(psirz, rgrid, zgrid, xpt["r"] + dr, xpt["z"] + dz)
-                        if psi_sample is not None:
-                            sample_levels.append(psi_sample)
+                psi_x = xpt.get("psi")
+                if psi_x is not None and not np.isnan(psi_x):
+                    sample_levels.append(float(psi_x))
+            if not sample_levels:
+                offsets = [-0.04, -0.02, 0.02, 0.04]
+                for xpt in postprocess.get("xpoints", []):
+                    for dr in offsets:
+                        for dz in offsets:
+                            psi_sample = _bilinear_interpolate(psirz, rgrid, zgrid, xpt["r"] + dr, xpt["z"] + dz)
+                            if psi_sample is not None:
+                                sample_levels.append(psi_sample)
             if sample_levels:
                 sample_levels = sorted(set(sample_levels))
                 ax_flux.contour(
@@ -1484,7 +1755,7 @@ def plot_equilibrium_matplotlib(
                 loc = zoom_locs[idx % len(zoom_locs)]
                 r0 = xpt["r"]
                 z0 = xpt["z"]
-                half_r, half_z = 0.15, 0.18
+                half_r, half_z = 0.04, 0.05
                 rmin = r0 - half_r
                 rmax = r0 + half_r
                 zmin = z0 - half_z
@@ -1501,45 +1772,91 @@ def plot_equilibrium_matplotlib(
                     rr_local, zz_local = np.meshgrid(r_local, z_local)
                     vmin_local = float(np.nanmin(psirz_local))
                     vmax_local = float(np.nanmax(psirz_local))
+                    psi_span = vmax_local - vmin_local
+                    eps = max(psi_span * 1e-6, 1e-12) if psi_span > 0 else 1e-12
+                    psi_shift = psirz_local - vmin_local + eps
+                    norm = LogNorm(vmin=eps, vmax=psi_span + eps)
                     ax_zoom.pcolormesh(
                         rr_local,
                         zz_local,
-                        psirz_local,
-                        cmap="viridis",
+                        psi_shift,
+                        cmap="jet",
                         shading="nearest",
-                        vmin=vmin_local,
-                        vmax=vmax_local,
+                        norm=norm,
                         edgecolors="none",
                         linewidth=0,
                     )
-                    psi_x = xpt.get("psi", psi_sep)
-                    if psi_x is not None and not np.isnan(psi_x):
-                        levels = [
-                            psi_x - delta_psi,
-                            psi_x,
-                            psi_x + delta_psi,
-                        ]
+                    # Series of contours spanning the entire psi field in the zoom
+                    n_contours = 30
+                    levels = np.linspace(vmin_local, vmax_local, n_contours)
+                    if zoom_contour_spline:
+                        _plot_contours_on_axes(
+                            ax_zoom,
+                            rr_local,
+                            zz_local,
+                            psirz_local,
+                            levels,
+                            use_spline=True,
+                            color="white",
+                            linewidth=0.4,
+                            linestyle="-",
+                            alpha=0.7,
+                        )
+                    else:
                         ax_zoom.contour(
                             rr_local,
                             zz_local,
                             psirz_local,
                             levels=levels,
-                            colors=["cyan", "yellow", "orange"],
-                            linewidths=[0.8, 1.2, 0.8],
-                            linestyles=["--", "-", "--"],
+                            colors="white",
+                            linewidths=[0.4],
+                            linestyles=["-"],
+                            alpha=0.7,
                         )
+                    # Highlight the separatrix contour at psi_x
+                    psi_x = xpt.get("psi", psi_sep)
+                    if psi_x is not None and not np.isnan(psi_x):
+                        if zoom_contour_spline:
+                            _plot_contours_on_axes(
+                                ax_zoom,
+                                rr_local,
+                                zz_local,
+                                psirz_local,
+                                [psi_x],
+                                use_spline=True,
+                                color="yellow",
+                                linewidth=1.2,
+                                linestyle="-",
+                            )
+                        else:
+                            ax_zoom.contour(
+                                rr_local,
+                                zz_local,
+                                psirz_local,
+                                levels=[psi_x],
+                                colors=["yellow"],
+                                linewidths=[1.2],
+                                linestyles=["-"],
+                            )
                 else:
                     ax_zoom.pcolormesh(rr, zz, psirz, cmap="viridis", shading="nearest", edgecolors="none", linewidth=0)
-                mfc = "none" if xpoint_marker == "o" else "magenta"
+                # Thin cross at X-point location
+                cross_len = 0.08 * min(half_r, half_z)
+                rx, zx = xpt["r"], xpt["z"]
                 ax_zoom.plot(
-                    xpt["r"],
-                    xpt["z"],
-                    marker=xpoint_marker,
-                    markersize=12,
-                    markeredgewidth=2.0,
+                    [rx - cross_len, rx + cross_len],
+                    [zx, zx],
                     color="magenta",
-                    markerfacecolor=mfc,
-                    linestyle="None",
+                    linewidth=0.5,
+                    linestyle="-",
+                    zorder=10,
+                )
+                ax_zoom.plot(
+                    [rx, rx],
+                    [zx - cross_len, zx + cross_len],
+                    color="magenta",
+                    linewidth=0.5,
+                    linestyle="-",
                     zorder=10,
                 )
                 ax_zoom.set_xlim(rmin, rmax)

@@ -21,6 +21,34 @@ def main():
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--run", type=str, help="Single run to process (e.g. 121123B12)")
+    parser.add_argument(
+        "--xpoint-method",
+        choices=["legacy", "subgrid_quadratic"],
+        default="subgrid_quadratic",
+        help="X-point detection method (default: subgrid_quadratic)",
+    )
+    parser.add_argument(
+        "--lcfs-method",
+        choices=["legacy", "levelset_projected", "trace_from_xpoint"],
+        default="legacy",
+        help="LCFS extraction: legacy | levelset_projected | trace_from_xpoint (X-point-anchored, fallback to levelset)",
+    )
+    parser.add_argument(
+        "--suffix",
+        type=str,
+        default="",
+        help="Suffix for output filenames (e.g. _new for panel_new.png)",
+    )
+    parser.add_argument(
+        "--include-xpoint-vertices",
+        action="store_true",
+        help="Insert X-points as vertices in separatrix contours so they cross there",
+    )
+    parser.add_argument(
+        "--zoom-contour-spline",
+        action="store_true",
+        help="Enable cubic spline smoothing for zoom contours (default: piecewise linear)",
+    )
     args = parser.parse_args()
 
     if args.run:
@@ -31,6 +59,11 @@ def main():
         runs = load_stefan_runs()
     config_path = _repo / "config" / "example_config.yaml"
     config = Config.from_file(config_path)
+    config = config.with_overrides(
+        xpoint_method=args.xpoint_method,
+        lcfs_method=args.lcfs_method,
+        include_xpoint_vertices=args.include_xpoint_vertices,
+    )
     interpreter = TranspInterpreter(config)
 
     out_dir = _repo / "artifacts" / "plots_listshot" / "single_panels"
@@ -50,8 +83,9 @@ def main():
             eq_data,
             show_time_annotation=False,
             show_xpoint_zoom=True,
+            zoom_contour_spline=args.zoom_contour_spline,
         )
-        out_path = out_dir / f"{label}_panel.png"
+        out_path = out_dir / f"{label}_panel{args.suffix}.png"
         fig.savefig(out_path, dpi=150, bbox_inches="tight")
         plt.close(fig)
         if (idx + 1) % 10 == 0:

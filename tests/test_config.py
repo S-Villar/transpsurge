@@ -16,3 +16,12 @@ def test_config_overrides():
     assert updated.run_id == "H56"
     assert updated.time_index == 3
     assert updated.verbosity == 2
+
+
+def test_config_xpoint_lcfs_methods():
+    config = Config.from_dict({"shot_number": 123456})
+    assert config.xpoint_method == "legacy"
+    assert config.lcfs_method == "legacy"
+    updated = config.with_overrides(xpoint_method="subgrid_quadratic", lcfs_method="levelset_projected")
+    assert updated.xpoint_method == "subgrid_quadratic"
+    assert updated.lcfs_method == "levelset_projected"
