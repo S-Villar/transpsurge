@@ -102,8 +102,6 @@ def main():
         xpoint_method=args.xpoint_method,
         lcfs_method=args.lcfs_method,
         include_xpoint_vertices=args.include_xpoint_vertices,
-        lcfs_patch_enabled=args.lcfs_patch,
-        lcfs_patch_method=args.lcfs_patch_method,
     )
     interpreter = TranspInterpreter(config)
 
