@@ -101,11 +101,11 @@ def extract_equilibrium_from_cdf(cdf_file: str, time_index: int = 0) -> dict[str
     param_names = {
         "rmag": ["RMAGX", "RAXISEQ", "R0"],
         "zmag": ["ZMAGX", "YAXISEQ", "Z0"],
-        "rcentr": ["RCENTR", "R0", "R0NET", "RMAJM"],
+        "rcentr": ["RCENTR", "R0", "R0NET"],
         "bcentr": ["BCENTR", "BT", "B0", "B0NET"],
         "psimag": ["PSIMAG", "PSI0"],
         "psilim": ["PSILIM"],
-        "ip": ["IP", "IPXVS"],
+        "ip": ["PCUR", "PCUREQ", "IP", "IPXVS"],
         "q0": ["Q0"],
         "q95": ["Q95"],
         # Beta parameters (Stefan's focus)
@@ -146,7 +146,20 @@ def extract_equilibrium_from_cdf(cdf_file: str, time_index: int = 0) -> dict[str
         if eq_data.get(key) is not None:
             eq_data[key] = float(eq_data[key]) * 0.01
 
-    eq_data["units"] = "m"
+    # TRANSP: PCUR/PCUREQ are in Amperes; IPXVS is in MA. Convert MA to A when needed.
+    ip_val = eq_data.get("ip")
+    if ip_val is not None:
+        if abs(ip_val) < 1e4:
+            eq_data["ip"] = float(ip_val) * 1e6
+
+    # TRANSP: bcentr from FBX if missing (F = R*B_phi on flux surfaces)
+    if (eq_data.get("bcentr") is None or eq_data.get("bcentr") == 0) and "FBX" in nc.variables and "RMAJM" in nc.variables:
+        raxis_cm = float(nc.variables["RAXISEQ"][idx]) if "RAXISEQ" in nc.variables else 100.0
+        rmajm = np.array(nc.variables["RMAJM"][idx, :])
+        fbx = np.array(nc.variables["FBX"][idx, :])
+        idx_axis = int(np.argmin(np.abs(rmajm - raxis_cm)))
+        if rmajm[idx_axis] > 0:
+            eq_data["bcentr"] = float(fbx[idx_axis] / (rmajm[idx_axis] * 0.01))
 
     boundary_r = None
     boundary_z = None
@@ -160,6 +173,18 @@ def extract_equilibrium_from_cdf(cdf_file: str, time_index: int = 0) -> dict[str
     eq_data["boundary_r"] = boundary_r
     eq_data["boundary_z"] = boundary_z
     eq_data["boundary_available"] = boundary_r is not None and boundary_z is not None
+
+    # TRANSP: psimag, psilim from PSIRZ min/max when available (ensures consistency with flux grid)
+    psirz_arr = eq_data.get("psirz")
+    if psirz_arr is not None:
+        eq_data["psimag"] = float(np.nanmin(psirz_arr))
+        eq_data["psilim"] = float(np.nanmax(psirz_arr))
+
+    # TRANSP: rcentr from LCFS geometric center if missing
+    if eq_data.get("rcentr") is None and boundary_r is not None and boundary_z is not None:
+        r_b = np.asarray(boundary_r)
+        if r_b.size > 0:
+            eq_data["rcentr"] = float(0.5 * (np.nanmax(r_b) + np.nanmin(r_b)))
 
     def _slice_profile(var) -> np.ndarray | None:
         dims = var.dimensions
@@ -202,7 +227,7 @@ def extract_equilibrium_from_cdf(cdf_file: str, time_index: int = 0) -> dict[str
         "q": (["Q", "QPROF", "QPROFILE", "QPSI"], ["qprofile", "q_prof", "qpsi", "q("]),
         "p": (["PPLAS", "P0NET", "PRES", "PRESS", "PBTH"], ["pplas", "p0net", "press", "pres"]),
         "j": (["PLCURTOT", "PLCURPLL", "PLCURPRP", "JTOR", "JPHI", "JPAR"], ["plcur", "jtor", "jphi", "jpar"]),
-        "f": (["F", "FPOL", "FTOR"], ["fpol", "ftor", "f("]),
+        "f": (["F", "FPOL", "FTOR", "GFUNC"], ["fpol", "ftor", "f(", "gfunc"]),
         "ffprime": (["FFPRIME", "FPRIME"], ["ffprime", "fprime"]),
         "pprime": (["PPRIME"], ["pprime"]),
         "ne": (["NE", "NE_FSA", "NEAVG", "NEBAR"], ["ne_fsa", "ne_avg", "nebar", "ne"]),
@@ -313,6 +338,56 @@ def extract_equilibrium_from_cdf(cdf_file: str, time_index: int = 0) -> dict[str
         
         if i_noninductive > 0 and abs(total_current) > 0:
             eq_data["noninductive_fraction"] = i_noninductive / abs(total_current)
+
+    # Map TRANSP profiles onto GEQDSK flux grid (nw points) for write_geqdsk_file
+    rgrid = eq_data.get("rgrid")
+    profiles = eq_data.get("profiles", {})
+    if rgrid is not None and profiles:
+        nw = int(np.size(rgrid))
+        psi_norm = np.linspace(0.0, 1.0, nw)
+
+        def _interp_profile(key: str, target_len: int) -> np.ndarray | None:
+            data = profiles.get(key)
+            axis = profiles.get("axis_map", {}).get(key)
+            if data is None or axis is None or len(data) != len(axis):
+                return None
+            axis = np.asarray(axis)
+            data = np.asarray(data)
+            valid = np.isfinite(axis) & np.isfinite(data)
+            if valid.sum() < 2:
+                return None
+            return np.interp(psi_norm, axis[valid], data[valid])
+
+        if "q" in profiles:
+            qpsi = _interp_profile("q", nw)
+            if qpsi is not None:
+                eq_data["qpsi"] = qpsi
+        if "p" in profiles:
+            pres = _interp_profile("p", nw)
+            if pres is not None:
+                eq_data["pres"] = pres
+        if "ffprime" in profiles:
+            ffprim = _interp_profile("ffprime", nw)
+            if ffprim is not None:
+                eq_data["ffprim"] = ffprim
+        if "pprime" in profiles:
+            pprime = _interp_profile("pprime", nw)
+            if pprime is not None:
+                eq_data["pprime"] = pprime
+        if "f" in profiles:
+            fpol = _interp_profile("f", nw)
+            if fpol is not None:
+                eq_data["fpol"] = fpol
+        elif "GFUNC" in nc.variables:
+            gfunc = np.array(nc.variables["GFUNC"][idx, :])
+            n_g = len(gfunc)
+            psi_g = np.linspace(0.0, 1.0, n_g)
+            eq_data["fpol"] = np.interp(psi_norm, psi_g, gfunc)
+        elif "FBX" in nc.variables and "RMAJM" in nc.variables:
+            fbx = np.array(nc.variables["FBX"][idx, :])
+            n_fbx = len(fbx)
+            psi_fbx = np.linspace(0.0, 1.0, n_fbx)
+            eq_data["fpol"] = np.interp(psi_norm, psi_fbx, fbx)
 
     nc.close()
     return eq_data
